@@ -458,7 +458,7 @@ impl Daemon {
                 (),
                 (),
                 |_ctx: &mut Context, daemon: &mut Daemon, _inputs: ()| {
-                    futures::executor::block_on(daemon.cancel());
+                    run_sync(daemon.cancel());
                     Ok(())
                 },
             );
@@ -472,7 +472,7 @@ impl Daemon {
                         .ok_or("dismiss value is out of range")
                         .map_err(|why| MethodErr::failed(&why))?;
 
-                    futures::executor::block_on(async {
+                    run_sync(async {
                         daemon
                             .dismiss_notification(event)
                             .await
@@ -500,7 +500,7 @@ impl Daemon {
                                     let total = total as u32;
                                     Ok((true, progress, total))
                                 } else {
-                                    futures::executor::block_on(async move {
+                                    run_sync(async move {
                                         daemon
                                             .fetch_updates(additional_packages, download_only)
                                             .await
@@ -653,7 +653,7 @@ impl Daemon {
                     }
 
                     daemon.last_known.development = development;
-                    futures::executor::block_on(async {
+                    run_sync(async {
                         daemon.shared_state.force_next.store(development, Ordering::SeqCst);
 
                         let status = daemon
@@ -734,7 +734,7 @@ impl Daemon {
                 (),
                 (),
                 |_ctx: &mut Context, daemon: &mut Daemon, _inputs: ()| {
-                    futures::executor::block_on(daemon.release_repair())
+                    run_sync(daemon.release_repair())
                         .map_err(|ref why| format_error(why.as_ref()))
                         .map_err(|why| MethodErr::failed(&why))
                 },
@@ -745,7 +745,7 @@ impl Daemon {
                 (),
                 (),
                 |_ctx: &mut Context, daemon: &mut Daemon, _inputs: ()| {
-                    futures::executor::block_on(daemon.reset())
+                    run_sync(daemon.reset())
                         .map_err(|why| MethodErr::failed(&why))
                 },
             );
@@ -771,7 +771,7 @@ impl Daemon {
                         return Ok((0,));
                     }
 
-                    Ok((futures::executor::block_on(daemon.update_and_restart()),))
+                    Ok((run_sync(daemon.update_and_restart()),))
                 },
             );
         });
@@ -1166,6 +1166,11 @@ pub async fn upgrade_required() -> anyhow::Result<bool> {
     }
 
     Ok(false)
+}
+
+/// blocks on a future from a synchronous D-Bus method handler
+fn run_sync<F: std::future::Future>(future: F) -> F::Output {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(future))
 }
 
 pub fn result_signal<E: ::std::error::Error>(result: Result<&(), &E>) -> (u8, String) {
