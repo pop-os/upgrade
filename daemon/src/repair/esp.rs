@@ -20,6 +20,12 @@ const CRYPTTAB_PATH: &str = "/etc/crypttab";
 const EFI_PART_TYPE: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
 /// Where we mount the ESP partition.
 const EFI_PATH: &str = "/boot/efi";
+/// Path to pop-upgrade's cache directory.
+const POP_UPGRADE_CACHE_DIR: &str = "/var/cache/pop-upgrade/";
+/// Path to file which should exist when the ESP upgrade has been done.
+const ESP_UPGRADE_DONE: &str = "/var/cache/pop-upgrade/convert-swap-done";
+/// Minimum partition size for the ESP: 2GB.
+const ESP_SIZE_MINIMUM: u64 = 4_096_000;
 
 pub type BlockPath = String;
 pub type PartPath = String;
@@ -27,6 +33,12 @@ pub type PartNumber = String;
 
 /// Upgrade old EFI partition to the 4 GB swap partition if it exists.
 pub fn convert_swap() -> Result<(), Error> {
+    if Path::new(ESP_UPGRADE_DONE).exists() {
+        return Ok(());
+    }
+
+    _ = std::fs::create_dir(POP_UPGRADE_CACHE_DIR);
+
     let mount_list = proc_mounts::MountList::new().map_err(Error::ProcMounts)?;
     let swap_list = proc_mounts::SwapList::new().map_err(Error::ProcSwaps)?;
     let old_esp_part_path = &mount_list
@@ -36,7 +48,9 @@ pub fn convert_swap() -> Result<(), Error> {
 
     if esp_size_valid(old_esp_part_path, u64::MAX)? {
         info!("current ESP size is valid.");
-        return Ok(());
+        if remove_old_esp(&mount_list, old_esp_part_path).is_ok() {
+            _ = std::fs::File::create(ESP_UPGRADE_DONE);
+        }
     }
 
     info!("searching for a swap partiton to upgrade the ESP partition");
@@ -51,6 +65,7 @@ pub fn convert_swap() -> Result<(), Error> {
     {
         partition_info_by_name(&partition_name).ok_or(Error::EspEnvNotFound)?
     } else if let Ok(cryptswap_dm_path) = cryptswap_device.canonicalize() {
+        // Found a cryptswap device which will be converted into a new ESP.
         let info =
             partition_info_from_dm(&cryptswap_dm_path).ok_or(Error::CryptswapPartitionNotFound)?;
 
@@ -86,31 +101,20 @@ pub fn convert_swap() -> Result<(), Error> {
 
         info
     } else {
-        // Find a compatible unmounted swap partition. It must be inactive, above 2GB capacity,
-        // and must be on the same disk as the current ESP.
+        // Find a compatible unmounted swap partition.
         let mut found = None;
-        for block_device in std::fs::read_dir(BLOCK_AND_PARTITION_DEVICES_PATH)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-        {
-            let sys_path = block_device.path();
-            if !sys_path.join("partition").exists() {
-                continue;
-            }
-
-            let Some(block_name) = sys_path.file_name().and_then(OsStr::to_str) else {
-                continue;
-            };
-
-            let device_path = PathBuf::from(["/dev/", block_name].concat());
-            if !swap_list.get_swapped(&device_path)
-                && partition_is_swap(&device_path)
+        for (device_path, block_name) in partition_block_device_iter() {
+            if &device_path != old_esp_part_path
+                // Is not listed as an active swap device.
+                && !swap_list.get_swapped(&device_path)
+                // It has a swap file system type.
+                && partition_is(&device_path, "swap")
+                // The swap is >2GB but <5GB.
                 && esp_size_valid(&device_path, 10_240_000).unwrap_or(false)
+                // It has the same parent block device as the current ESP.
                 && same_parent_block(&device_path, old_esp_part_path)
             {
-                found = partition_info_by_name(block_name);
+                found = partition_info_by_name(&block_name);
                 break;
             }
         }
@@ -220,11 +224,11 @@ pub fn convert_swap() -> Result<(), Error> {
         .status();
 
     let old_esp_part_path = old_esp_part_path.to_owned();
+
     let wipefs_thread = std::thread::spawn(move || {
-        _ = Command::new("wipefs")
-            .arg("-fa")
-            .arg(old_esp_part_path)
-            .status();
+        if wipe_partition(&old_esp_part_path).is_ok() {
+            _ = std::fs::File::create(ESP_UPGRADE_DONE);
+        }
     });
 
     exec(Command::new("update-initramfs").args(["-ck", "all"])).map_err(Error::InitramfsUpdate)?;
@@ -239,22 +243,39 @@ pub fn convert_swap() -> Result<(), Error> {
     Ok(())
 }
 
+/// Find an unmounted <2GB ESP with a Pop boot entries on the same disk as the current ESP and wipe it.
+pub fn remove_old_esp(
+    mount_list: &proc_mounts::MountList,
+    current_esp: &Path,
+) -> std::io::Result<()> {
+    for (device_path, _block_name) in partition_block_device_iter() {
+        if device_path != current_esp
+            // The partition is not currently mounted.
+            && mount_list.get_mount_by_source(&device_path).is_none()
+            // Its size is less than 2GB.
+            && let Ok(size) = block_device_size(&device_path)
+            && size < ESP_SIZE_MINIMUM
+            // It has the same parent block device as the current ESP.
+            && same_parent_block(&device_path, current_esp)
+            // It has a vfat file system type.
+            && partition_is(&device_path, "vfat")
+            // Contains a Pop!_OS systemd-boot entry
+            && partition_contains(&device_path, "vfat", "loader/entries/Pop_OS-current.conf")
+        {
+            _ = sys_mount::unmount(&device_path, sys_mount::UnmountFlags::empty());
+            return wipe_partition(&device_path);
+        }
+    }
+
+    Ok(())
+}
+
 /// Check if an existing EFI partition is greater than 2GB
+#[inline]
 fn esp_size_valid(esp_path: &Path, max_size: u64) -> Result<bool, Error> {
-    let block_name = esp_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or(Error::EspNotFound)?;
-
-    let esp_size =
-        std::fs::read_to_string([BLOCK_AND_PARTITION_DEVICES_PATH, block_name, "/size"].concat())
-            .map_err(Error::EspSize)?
-            .trim()
-            .parse::<u64>()
-            .map_err(Error::EspSizeInvalid)?;
-
+    let esp_size = block_device_size(esp_path)?;
     // If greater than 2GB
-    Ok(esp_size > 4_096_000 && esp_size < max_size)
+    Ok(esp_size > ESP_SIZE_MINIMUM && esp_size < max_size)
 }
 
 /// Whether two partition block devices belong to the same parent disk block device.
@@ -280,9 +301,28 @@ fn same_parent_block(part_a: &Path, part_b: &Path) -> bool {
     inner(part_a, part_b).unwrap_or(false)
 }
 
+/// Mount the partition and check if a file exists on it.
+fn partition_contains(part_path: &Path, fstype: &'static str, path: &'static str) -> bool {
+    let Ok(temp_dir) = tempdir::TempDir::new("pop-esp") else {
+        return false;
+    };
+
+    let temp_dir_path = temp_dir.path();
+
+    sys_mount::Mount::builder()
+        .fstype(fstype)
+        .mount_autodrop(part_path, temp_dir_path, sys_mount::UnmountFlags::empty())
+        .map(|temp_mount| {
+            let found_match = temp_dir_path.join(path).exists();
+            drop(temp_mount);
+            found_match
+        })
+        .unwrap_or(false)
+}
+
 /// Uses blkid to check if a partition is a swap partition.
-pub fn partition_is_swap<P: AsRef<Path>>(part: P) -> bool {
-    fn inner(path: &Path) -> Option<bool> {
+pub fn partition_is<P: AsRef<Path>>(part: P, fstype: &'static str) -> bool {
+    fn inner(path: &Path, fstype: &'static str) -> Option<bool> {
         let output = Command::new("blkid")
             .arg(path)
             .stdout(Stdio::piped())
@@ -296,7 +336,7 @@ pub fn partition_is_swap<P: AsRef<Path>>(part: P) -> bool {
                 let length = field.len();
                 return if length > 7 {
                     let kind = &field[6..length - 1];
-                    return Some(kind == "swap");
+                    return Some(kind == fstype);
                 } else {
                     None
                 };
@@ -306,7 +346,7 @@ pub fn partition_is_swap<P: AsRef<Path>>(part: P) -> bool {
         None
     }
 
-    inner(part.as_ref()).is_some_and(|v| v)
+    inner(part.as_ref(), fstype).is_some_and(|v| v)
 }
 
 /// Wait for block devices to settle before continuing.
@@ -343,6 +383,20 @@ fn partition_id(block_path: &Path, by_path: &str) -> Option<String> {
     None
 }
 
+// Get the size of a block device from `/sys/class/block/{{block_name}}/size`.
+fn block_device_size(path: &Path) -> Result<u64, Error> {
+    let block_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(Error::EspNotFound)?;
+
+    std::fs::read_to_string([BLOCK_AND_PARTITION_DEVICES_PATH, block_name, "/size"].concat())
+        .map_err(Error::EspSize)?
+        .trim()
+        .parse::<u64>()
+        .map_err(Error::EspSizeInvalid)
+}
+
 /// Get the parent block device of the given block device.
 ///
 /// Identifies `nvme0n1p4` as a partition of `/dev/nvme0n1`.
@@ -366,6 +420,27 @@ fn block_device_parent(name: &str) -> Option<BlockPath> {
     None
 }
 
+/// Iterate partition block devices `/sys/class/block/`.
+fn partition_block_device_iter() -> impl Iterator<Item = (PathBuf, String)> {
+    std::fs::read_dir(BLOCK_AND_PARTITION_DEVICES_PATH)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|dir_entry_result| {
+            let block_device = dir_entry_result.ok()?;
+
+            let sys_path = block_device.path();
+            if !sys_path.join("partition").exists() {
+                return None;
+            }
+
+            let block_name = sys_path.file_name().and_then(OsStr::to_str)?;
+            let device_path = PathBuf::from(["/dev/", block_name].concat());
+
+            Some((device_path, block_name.to_string()))
+        })
+}
+
 /// Get the block device that a device map is mapped from.
 ///
 /// Identifies `/dev/mapper/cryptswap` as being mapped from `/dev/nvme0n1p4` on `/dev/nvme0n1`.
@@ -381,4 +456,21 @@ fn partition_info_by_name(name: &str) -> Option<(BlockPath, PartPath, PartNumber
     let partition_number = partition_number(name)?;
     block_device_parent(name)
         .map(|esp_disk_path| (esp_disk_path, ["/dev/", name].concat(), partition_number))
+}
+
+/// Use `wipefs -fa` to wipe a partition. Returns a handle for waiting.
+fn wipe_partition(part_path: &Path) -> std::io::Result<()> {
+    if Command::new("wipefs")
+        .arg("-fa")
+        .arg(part_path)
+        .status()?
+        .success()
+    {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "failed to wipe partition: {}",
+            part_path.display()
+        )))
+    }
 }
