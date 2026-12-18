@@ -134,7 +134,7 @@ pub fn convert_swap() -> Result<(), Error> {
 
     udevadm_settle();
 
-    exec(Command::new("wipefs").args(["-a", &new_esp_part_path])).map_err(Error::SwapWipe)?;
+    exec(Command::new("wipefs").args(["-fa", &new_esp_part_path])).map_err(Error::SwapWipe)?;
 
     exec(Command::new("mkfs.fat").args(["-F32", &new_esp_part_path])).map_err(Error::EspFormat)?;
 
