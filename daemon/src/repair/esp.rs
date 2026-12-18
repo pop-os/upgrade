@@ -219,20 +219,22 @@ pub fn convert_swap() -> Result<(), Error> {
         .args(["daemon-reload"])
         .status();
 
-    exec(Command::new("update-initramfs").args(["-ck", "all"])).map_err(Error::InitramfsUpdate)?;
-
-    let unused_device = old_esp_part_path.to_owned();
-    std::thread::spawn(move || {
+    let old_esp_part_path = old_esp_part_path.to_owned();
+    let wipefs_thread = std::thread::spawn(move || {
         _ = Command::new("wipefs")
             .arg("-fa")
-            .arg(unused_device)
+            .arg(old_esp_part_path)
             .status();
     });
+
+    exec(Command::new("update-initramfs").args(["-ck", "all"])).map_err(Error::InitramfsUpdate)?;
 
     BootConf::load()
         .map_err(|why| Error::SetDefaultBoot { why })?
         .set_default_boot_variant(&LoaderEntry::Current)
         .map_err(|why| Error::SetDefaultBoot { why })?;
+
+    _ = wipefs_thread.join();
 
     Ok(())
 }
