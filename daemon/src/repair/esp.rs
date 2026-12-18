@@ -1,6 +1,7 @@
 use super::{EspErr as Error, FSTAB_PATH, fstab};
 use crate::process::exec;
 use crate::release::systemd::{BootConf, LoaderEntry};
+use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -97,7 +98,7 @@ pub fn convert_swap() -> Result<(), Error> {
                 continue;
             }
 
-            let Some(block_name) = sys_path.to_str() else {
+            let Some(block_name) = sys_path.file_name().and_then(OsStr::to_str) else {
                 continue;
             };
 
