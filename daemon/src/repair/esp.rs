@@ -197,7 +197,7 @@ pub fn convert_swap() -> Result<(), Error> {
             .map_err(Error::FstabWrite)?;
     }
 
-    sys_mount::unmount(EFI_PATH, sys_mount::UnmountFlags::DETACH).map_err(Error::EspUnmountOld)?;
+    sys_mount::unmount(EFI_PATH, sys_mount::UnmountFlags::empty()).map_err(Error::EspUnmountOld)?;
 
     drop(temp_mount);
     drop(temp_dir);
