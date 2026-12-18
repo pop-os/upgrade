@@ -223,7 +223,10 @@ pub fn convert_swap() -> Result<(), Error> {
 
     let unused_device = old_esp_part_path.to_owned();
     std::thread::spawn(move || {
-        _ = Command::new("wipefs").arg("-a").arg(unused_device).status();
+        _ = Command::new("wipefs")
+            .arg("-fa")
+            .arg(unused_device)
+            .status();
     });
 
     BootConf::load()
