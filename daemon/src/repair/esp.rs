@@ -6,6 +6,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::u64;
 
 /// Contains only parent block devices, with partitions .
 const BLOCK_DEVICES_PATH: &str = "/sys/block/";
@@ -33,7 +34,8 @@ pub fn convert_swap() -> Result<(), Error> {
         .ok_or(Error::EspNotFound)?
         .source;
 
-    if esp_size_valid(old_esp_part_path)? {
+    if esp_size_valid(old_esp_part_path, u64::MAX)? {
+        info!("current ESP size is valid.");
         return Ok(());
     }
 
@@ -105,7 +107,7 @@ pub fn convert_swap() -> Result<(), Error> {
             let device_path = PathBuf::from(["/dev/", block_name].concat());
             if !swap_list.get_swapped(&device_path)
                 && partition_is_swap(&device_path)
-                && esp_size_valid(&device_path).unwrap_or(false)
+                && esp_size_valid(&device_path, 10_240_000).unwrap_or(false)
                 && same_parent_block(&device_path, old_esp_part_path)
             {
                 found = partition_info_by_name(block_name);
@@ -233,13 +235,13 @@ pub fn convert_swap() -> Result<(), Error> {
 }
 
 /// Check if an existing EFI partition is greater than 2GB
-fn esp_size_valid(esp_path: &Path) -> Result<bool, Error> {
+fn esp_size_valid(esp_path: &Path, max_size: u64) -> Result<bool, Error> {
     let block_name = esp_path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or(Error::EspNotFound)?;
 
-    let old_esp_size =
+    let esp_size =
         std::fs::read_to_string([BLOCK_AND_PARTITION_DEVICES_PATH, block_name, "/size"].concat())
             .map_err(Error::EspSize)?
             .trim()
@@ -247,7 +249,7 @@ fn esp_size_valid(esp_path: &Path) -> Result<bool, Error> {
             .map_err(Error::EspSizeInvalid)?;
 
     // If greater than 2GB
-    Ok(old_esp_size > 4_096_000)
+    Ok(esp_size > 4_096_000 && esp_size < max_size)
 }
 
 /// Whether two partition block devices belong to the same parent disk block device.
