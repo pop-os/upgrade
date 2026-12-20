@@ -225,7 +225,6 @@ pub fn convert_swap() -> Result<(), Error> {
         .status();
 
     let old_esp_part_path = old_esp_part_path.to_owned();
-
     let wipefs_thread = std::thread::spawn(move || {
         if wipe_partition(&old_esp_part_path).is_ok() {
             _ = std::fs::File::create(ESP_UPGRADE_DONE);
@@ -254,8 +253,7 @@ pub fn remove_old_esp(
             // The partition is not currently mounted.
             && mount_list.get_mount_by_source(&device_path).is_none()
             // Its size is less than 2GB.
-            && let Ok(size) = block_device_size(&device_path)
-            && size < ESP_SIZE_MINIMUM
+            && block_device_size(&device_path).is_ok_and(|size| size < ESP_SIZE_MINIMUM)
             // It has the same parent block device as the current ESP.
             && same_parent_block(&device_path, current_esp)
             // It has a vfat file system type.
@@ -267,6 +265,8 @@ pub fn remove_old_esp(
             return wipe_partition(&device_path);
         }
     }
+
+    eprintln!("no ESP device found");
 
     Ok(())
 }
@@ -336,8 +336,8 @@ pub fn partition_is<P: AsRef<Path>>(part: P, fstype: &'static str) -> bool {
             if field.starts_with("TYPE=") {
                 let length = field.len();
                 return if length > 7 {
-                    let kind = &field[6..length - 1];
-                    return Some(kind == fstype);
+                    let part_type = &field[6..length - 1];
+                    return Some(part_type == fstype);
                 } else {
                     None
                 };
@@ -460,18 +460,33 @@ fn partition_info_by_name(name: &str) -> Option<(BlockPath, PartPath, PartNumber
 }
 
 /// Use `wipefs -fa` to wipe a partition. Returns a handle for waiting.
-fn wipe_partition(part_path: &Path) -> std::io::Result<()> {
-    if Command::new("wipefs")
-        .arg("-fa")
-        .arg(part_path)
+fn wipe_partition(partition_path: &Path) -> std::io::Result<()> {
+    let Some(block_name) = partition_path.file_name().and_then(OsStr::to_str) else {
+        return Err(std::io::Error::other(format!(
+            "partition path lacks file name: {}",
+            partition_path.display()
+        )));
+    };
+
+    let Some((device_path, _, part_num)) = partition_info_by_name(block_name) else {
+        return Err(std::io::Error::other(format!(
+            "unable to find parent disk and partition number: {}",
+            partition_path.display()
+        )));
+    };
+
+    if Command::new("sfdisk")
+        .args(["--force", "--delete"])
+        .arg(device_path)
+        .arg(part_num)
         .status()?
         .success()
     {
         Ok(())
     } else {
         Err(std::io::Error::other(format!(
-            "failed to wipe partition: {}",
-            part_path.display()
+            "failed to delete partition ({})",
+            partition_path.display()
         )))
     }
 }
