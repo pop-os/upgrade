@@ -51,6 +51,7 @@ pub fn convert_swap() -> Result<(), Error> {
         if remove_old_esp(&mount_list, old_esp_part_path).is_ok() {
             _ = std::fs::File::create(ESP_UPGRADE_DONE);
         }
+        return Ok(());
     }
 
     info!("searching for a swap partiton to upgrade the ESP partition");
