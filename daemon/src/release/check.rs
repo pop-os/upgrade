@@ -110,11 +110,6 @@ pub async fn current(version: Option<&str>) -> Result<(Box<str>, u16), Error> {
     Ok((release_str.into(), build))
 }
 
-const BIONIC: &str = "18.04";
-const FOCAL: &str = "20.04";
-const GROOVY: &str = "20.10";
-const HIRSUTE: &str = "21.04";
-const IMPISH: &str = "21.10";
 const JAMMY: &str = "22.04";
 const NOBLE: &str = "24.04";
 const RESOLUTE: &str = "26.04";
@@ -122,11 +117,6 @@ const UNKNOWN: &str = "28.04";
 
 pub fn release_str(major: u8, minor: u8) -> &'static str {
     match (major, minor) {
-        (18, 4) => BIONIC,
-        (20, 4) => FOCAL,
-        (20, 10) => GROOVY,
-        (21, 4) => HIRSUTE,
-        (21, 10) => IMPISH,
         (22, 4) => JAMMY,
         (24, 4) => NOBLE,
         (26, 4) => RESOLUTE,
@@ -137,7 +127,7 @@ pub fn release_str(major: u8, minor: u8) -> &'static str {
 
 async fn next_<Check: Fn(String) -> Status, Status: Future<Output = BuildStatus>>(
     current: Version,
-    development: bool,
+    _development: bool,
     release_check: &Check,
 ) -> ReleaseStatus {
     // Enables a release upgrade from current to next, if a next ISO exists
@@ -160,29 +150,24 @@ async fn next_<Check: Fn(String) -> Status, Status: Future<Output = BuildStatus>
         }
     };
 
-    // Only permits an upgrade if the development flag is passed
-    let development_enabled = |is_lts: bool, current: &'static str, next: &'static str| async move {
-        let build = if development {
-            release_check(next.into()).await
-        } else {
-            BuildStatus::Blacklisted
-        };
-        ReleaseStatus {
-            current,
-            next,
-            build,
-            is_lts,
-        }
-    };
+    // // Only permits an upgrade if the development flag is passed
+    // let development_enabled = |is_lts: bool, current: &'static str, next: &'static str| async move {
+    //     let build = if development {
+    //         release_check(next.into()).await
+    //     } else {
+    //         BuildStatus::Blacklisted
+    //     };
+    //     ReleaseStatus {
+    //         current,
+    //         next,
+    //         build,
+    //         is_lts,
+    //     }
+    // };
 
     match (current.major, current.minor) {
-        (18, 4) => available(true, BIONIC, FOCAL).await,
-        (20, 4) => available(true, FOCAL, JAMMY).await,
-        (20, 10) => available(false, GROOVY, HIRSUTE).await,
-        (21, 4) => available(false, HIRSUTE, IMPISH).await,
-        (21, 10) => available(false, IMPISH, JAMMY).await,
         (22, 4) => available(true, JAMMY, NOBLE).await,
-        (24, 4) => development_enabled(true, NOBLE, RESOLUTE).await,
+        (24, 4) => available(true, NOBLE, RESOLUTE).await,
         (26, 4) => blocked(false, RESOLUTE, UNKNOWN).await,
         _ => panic!("this version of pop-upgrade is not supported on this release"),
     }
