@@ -115,7 +115,7 @@ impl Client {
                     let (summary, body) = notification_message(&current, &next);
                     notify(&summary, &body, || {
                         let _ = exec::Command::new("cosmic-settings")
-                            .arg("os-upgrade")
+                            .arg("os-updates")
                             .exec();
                     });
                 }
